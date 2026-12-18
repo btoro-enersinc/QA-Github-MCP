@@ -47,7 +47,7 @@ function savedSessionPath(): string | undefined {
   if (process.env.SAVED_SESSION !== '1') {
     return undefined;
   }
-  const file = path.join(process.cwd(), 'playwright', '.auth', `${process.env.TEST_TENANT ?? 'emug'}.json`);
+  const file = path.join(__dirname, '..', '..', 'playwright', '.auth', `${process.env.TEST_TENANT ?? 'emug'}.json`);
   if (!fs.existsSync(file)) {
     throw new Error(`SAVED_SESSION=1 pero no existe ${file}. Corre antes scripts/guardar-sesion-manual.cjs.`);
   }

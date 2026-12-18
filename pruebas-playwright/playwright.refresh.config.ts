@@ -1,7 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
 import dotenv from 'dotenv';
+import path from 'path';
 
-dotenv.config({ quiet: true });
+// Ruta fija: Cursor puede arrancar Playwright desde otra carpeta y leer otro .env.
+dotenv.config({ path: path.join(__dirname, '.env'), quiet: true });
 
 /**
  * Config de Playwright del runner de mantenimiento de desplegables.

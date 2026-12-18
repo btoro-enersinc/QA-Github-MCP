@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
+import path from 'path';
 
-dotenv.config({ quiet: true });
+dotenv.config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true });
 
 /** URL base de la aplicación desde `BASE_URL`. */
 export const BASE_URL = process.env.BASE_URL ?? '';

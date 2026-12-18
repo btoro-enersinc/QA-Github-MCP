@@ -3,7 +3,7 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { getTenantManifest } from './support/config/load-tenant-config';
 
-dotenv.config({ quiet: true });
+dotenv.config({ path: path.join(__dirname, '..', '.env'), quiet: true });
 
 const DEFAULT_TENANT = 'emug';
 

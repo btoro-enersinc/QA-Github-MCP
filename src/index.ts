@@ -5,16 +5,23 @@ import cors from "cors";
 import express, { type Request, type Response } from "express";
 import type { Server } from "node:http";
 import { z } from "zod";
+import { requireApiKey } from "./auth.js";
 import {
   commitFileChanges,
   createBranch,
   createOctokit,
   createPullRequest,
+  describeAllowedRepos,
   getFileContent,
+  getPullRequest,
+  getPullRequestComments,
   getPullRequestDiff,
+  listFiles,
+  listPullRequests,
   loadConfig,
   type WritableRepo,
 } from "./githubClient.js";
+import { commitFiles, extractUiChanges, findImpactedTests, qaWorkflowText, type FileChange } from "./qaFlow.js";
 
 const SERVER_NAME = "mcp-github-ts";
 const SERVER_VERSION = "1.0.0";
@@ -25,11 +32,29 @@ interface TextResult {
   isError?: true;
 }
 
-/** Argumentos de `get_pull_request_diff`. */
+/** Argumentos de `get_pull_request` y `get_pull_request_diff`. */
 interface PullRequestDiffArgs {
   owner: string;
   repo: string;
   prNumber: number;
+}
+
+/** Argumentos de `list_pull_requests`. */
+interface ListPullRequestsArgs {
+  owner: string;
+  repo: string;
+  state: "open" | "closed" | "all";
+  baseBranch: string;
+  limit: number;
+}
+
+/** Argumentos de `list_files`. */
+interface ListFilesArgs {
+  owner: string;
+  repo: string;
+  branch: string;
+  directory: string;
+  suffix: string;
 }
 
 /** Argumentos de `get_file_content`. */
@@ -68,9 +93,39 @@ interface CreatePullRequestArgs {
   baseBranch: string;
 }
 
+/** Argumentos de `find_impacted_tests`. */
+interface FindImpactedArgs {
+  owner: string;
+  repo: string;
+  branch: string;
+  terms: string[];
+  directory: string;
+  extensions: string[];
+}
+
+/** Argumentos de `commit_files`. */
+interface CommitFilesArgs {
+  owner: string;
+  repo: string;
+  branch: string;
+  files: FileChange[];
+  message: string;
+}
+
+/** Argumentos de `get_qa_workflow`. */
+interface WorkflowArgs {
+  prs: string;
+}
+
 /** Unión de argumentos. El cast de `server.tool` evita la inferencia infinita del SDK 1.25. */
 type ToolArgs =
+  | Record<string, never>
+  | FindImpactedArgs
+  | CommitFilesArgs
+  | WorkflowArgs
+  | ListPullRequestsArgs
   | PullRequestDiffArgs
+  | ListFilesArgs
   | FileContentArgs
   | CreateBranchArgs
   | CommitFileArgs
@@ -117,9 +172,10 @@ function readPort(env: NodeJS.ProcessEnv): number {
  * El SDK asocia un transport por servidor, así que cada `GET /sse` tiene el suyo.
  * @param octokit Cliente autenticado contra GitHub.
  * @param writable Único repositorio donde se permite escribir.
- * @returns Servidor con las cinco tools del control de versiones.
+ * @param readable Repositorios que se pueden leer.
+ * @returns Servidor con las tools del control de versiones.
  */
-function createMcpServer(octokit: Octokit, writable: WritableRepo): McpServer {
+function createMcpServer(octokit: Octokit, writable: WritableRepo, readable: WritableRepo[]): McpServer {
   const server = new McpServer({
     name: SERVER_NAME,
     version: SERVER_VERSION,
@@ -135,8 +191,44 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo): McpServer {
   ) => void;
 
   register(
-    "get_pull_request_diff",
-    "Lee el diff unificado de un Pull Request. Úsalo para los PRs de Frontend y Backend. Es de solo lectura y no modifica ningún repositorio.",
+    "list_allowed_repos",
+    "Devuelve los repositorios que este servidor permite leer y el único donde puede escribir. Úsalo primero si no sabes qué owner/repo usar. Es de solo lectura.",
+    {},
+    async () => textResult(describeAllowedRepos(writable, readable)),
+  );
+
+  register(
+    "list_pull_requests",
+    "Lista los Pull Requests de un repositorio, del actualizado más recientemente al más antiguo. Úsalo para encontrar el número de un PR antes de get_pull_request. state: open (por defecto), closed o all. baseBranch filtra por rama destino (ej. release). limit entre 1 y 50. Es de solo lectura.",
+    {
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      state: z.enum(["open", "closed", "all"]).default("open"),
+      baseBranch: z.string().default(""),
+      limit: z.number().int().min(1).max(50).default(20),
+    },
+    async (args) => {
+      const input = args as ListPullRequestsArgs;
+      try {
+        const list = await listPullRequests(
+          octokit,
+          readable,
+          input.owner,
+          input.repo,
+          input.state,
+          input.baseBranch,
+          input.limit,
+        );
+        return textResult(list);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  register(
+    "get_pull_request_comments",
+    "Lee la conversación de un Pull Request: comentarios generales, revisiones (aprobado, cambios pedidos) y comentarios en líneas de código, ordenados por fecha. Úsalo para saber qué pidieron probar o qué se discutió. Es de solo lectura.",
     {
       owner: z.string().min(1),
       repo: z.string().min(1),
@@ -145,7 +237,74 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo): McpServer {
     async (args) => {
       const input = args as PullRequestDiffArgs;
       try {
-        const diff = await getPullRequestDiff(octokit, input.owner, input.repo, input.prNumber);
+        const comments = await getPullRequestComments(octokit, readable, input.owner, input.repo, input.prNumber);
+        return textResult(comments);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  register(
+    "get_pull_request",
+    "Lee la descripción y los datos de un Pull Request: título, autor, estado, ramas y archivos modificados, sin el código. Úsalo antes de get_pull_request_diff para entender el cambio. Es de solo lectura.",
+    {
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      prNumber: z.number().int().positive(),
+    },
+    async (args) => {
+      const input = args as PullRequestDiffArgs;
+      try {
+        const summary = await getPullRequest(octokit, readable, input.owner, input.repo, input.prNumber);
+        return textResult(summary);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  register(
+    "list_files",
+    "Lista las rutas de los archivos de una rama, incluidas las subcarpetas. Úsalo para localizar Page Objects y specs antes de get_file_content. directory limita a una carpeta (ej. tests/login) y suffix al final de la ruta (ej. .spec.ts). Es de solo lectura.",
+    {
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      branch: z.string().min(1),
+      directory: z.string().default(""),
+      suffix: z.string().default(""),
+    },
+    async (args) => {
+      const input = args as ListFilesArgs;
+      try {
+        const files = await listFiles(
+          octokit,
+          readable,
+          input.owner,
+          input.repo,
+          input.branch,
+          input.directory,
+          input.suffix,
+        );
+        return textResult(files);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  register(
+    "get_pull_request_diff",
+    "Lee el diff unificado de un Pull Request. Úsalo para los PRs de Frontend y Backend. Omite archivos generados y binarios (lockfiles, imágenes, dist) y los nombra al principio. Es de solo lectura y no modifica ningún repositorio.",
+    {
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      prNumber: z.number().int().positive(),
+    },
+    async (args) => {
+      const input = args as PullRequestDiffArgs;
+      try {
+        const diff = await getPullRequestDiff(octokit, readable, input.owner, input.repo, input.prNumber);
         return textResult(diff);
       } catch (error) {
         return errorResult(error);
@@ -165,7 +324,14 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo): McpServer {
     async (args) => {
       const input = args as FileContentArgs;
       try {
-        const content = await getFileContent(octokit, input.owner, input.repo, input.path, input.branch);
+        const content = await getFileContent(
+          octokit,
+          readable,
+          input.owner,
+          input.repo,
+          input.path,
+          input.branch,
+        );
         return textResult(content);
       } catch (error) {
         return errorResult(error);
@@ -202,7 +368,7 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo): McpServer {
 
   register(
     "commit_file_changes",
-    "Crea o actualiza un solo archivo y hace un commit en la rama indicada del repositorio Playwright. El content es el archivo completo, no un parche. Una llamada por archivo.",
+    "Crea o actualiza un solo archivo y hace un commit en la rama indicada del repositorio Playwright. No se permite la rama principal: crea antes una con create_branch. El content es el archivo completo, no un parche. Una llamada por archivo.",
     {
       owner: z.string().min(1),
       repo: z.string().min(1),
@@ -262,6 +428,115 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo): McpServer {
     },
   );
 
+  register(
+    "get_qa_workflow",
+    "Devuelve las reglas del flujo de sincronización de pruebas Playwright: doble corrida, triaje (nunca modificar regresiones), Healer con máximo 3 intentos, dossier del PR y aprobación humana. Llámalo antes de empezar a sincronizar pruebas. prs: los PRs que entregó el ingeniero QA (ej. frontend#12, backend#34). Es de solo lectura.",
+    {
+      prs: z.string().default(""),
+    },
+    async (args) => textResult(qaWorkflowText((args as WorkflowArgs).prs, writable)),
+  );
+
+  register(
+    "extract_ui_changes",
+    "Lee el diff de un Pull Request y resume qué textos y selectores de UI quitó y agregó por archivo (aria-label, placeholder, data-testid, label, title, textos de botones, rutas). Devuelve removedTerms para usar con find_impacted_tests. Es extracción por patrones, no un parser completo. Es de solo lectura.",
+    {
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      prNumber: z.number().int().positive(),
+    },
+    async (args) => {
+      const input = args as PullRequestDiffArgs;
+      try {
+        return textResult(await extractUiChanges(octokit, readable, input.owner, input.repo, input.prNumber));
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  register(
+    "find_impacted_tests",
+    "Busca textos en los archivos de una rama y devuelve archivo:línea de cada coincidencia. Úsalo con los removedTerms de extract_ui_changes para saber qué specs y Page Objects del repositorio Playwright se rompen. Distingue mayúsculas. directory por defecto tests; extensions por defecto .ts y .json. Es de solo lectura.",
+    {
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      branch: z.string().min(1).default("main"),
+      terms: z.array(z.string()).min(1).max(40),
+      directory: z.string().default("tests"),
+      extensions: z.array(z.string()).default([".ts", ".json"]),
+    },
+    async (args) => {
+      const input = args as FindImpactedArgs;
+      try {
+        return textResult(
+          await findImpactedTests(
+            octokit,
+            readable,
+            input.owner,
+            input.repo,
+            input.branch,
+            input.terms,
+            input.directory,
+            input.extensions,
+          ),
+        );
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  register(
+    "commit_files",
+    "Crea o actualiza varios archivos en un solo commit en una rama del repositorio Playwright (máximo 50). No se permite la rama principal: crea antes una con create_branch. Cada content es el archivo completo, no un parche. Prefiérelo a commit_file_changes cuando cambias una prueba y su Page Object juntos.",
+    {
+      owner: z.string().min(1),
+      repo: z.string().min(1),
+      branch: z.string().min(1),
+      files: z
+        .array(z.object({ path: z.string().min(1), content: z.string() }))
+        .min(1)
+        .max(50),
+      message: z.string().min(1),
+    },
+    async (args) => {
+      const input = args as CommitFilesArgs;
+      try {
+        const sha = await commitFiles(
+          octokit,
+          writable,
+          input.owner,
+          input.repo,
+          input.branch,
+          input.files,
+          input.message,
+        );
+        return textResult(`Commit ${sha} en ${input.branch} con ${input.files.length} archivo(s).`);
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  // El mismo flujo como prompt MCP, para clientes que muestran prompts (por ejemplo, como comando).
+  const registerPrompt = server.registerPrompt.bind(server) as unknown as (
+    name: string,
+    config: { title: string; description: string; argsSchema: Record<string, z.ZodTypeAny> },
+    cb: (args: { prs?: string }) => { messages: { role: "user"; content: { type: "text"; text: string } }[] },
+  ) => void;
+  registerPrompt(
+    "sincronizar_pruebas",
+    {
+      title: "Sincronizar pruebas Playwright con PRs",
+      description: "Arranca el flujo de sincronización de pruebas para los PRs que ya validó QA.",
+      argsSchema: { prs: z.string().optional() },
+    },
+    (args) => ({
+      messages: [{ role: "user", content: { type: "text", text: qaWorkflowText(args.prs ?? "", writable) } }],
+    }),
+  );
+
   return server;
 }
 
@@ -292,11 +567,14 @@ function main(): void {
       methods: ["GET", "POST"],
     }),
   );
-  app.use(express.json({ limit: "8mb" }));
 
   app.get("/health", (_req: Request, res: Response) => {
     res.status(200).send("OK");
   });
+
+  // Todo lo que se registra después exige la clave. Va antes de leer el cuerpo de la petición.
+  app.use(requireApiKey(config.apiKey));
+  app.use(express.json({ limit: "8mb" }));
 
   app.get("/sse", async (_req: Request, res: Response) => {
     if (shuttingDown) {
@@ -310,7 +588,7 @@ function main(): void {
       transport.onclose = () => {
         sessions.delete(sessionId);
       };
-      const server = createMcpServer(octokit, config.writable);
+      const server = createMcpServer(octokit, config.writable, config.readable);
       await server.connect(transport);
     } catch (error) {
       console.error("No se pudo abrir la sesión SSE.", error);
@@ -341,8 +619,10 @@ function main(): void {
     }
   });
 
-  const httpServer: Server = app.listen(port, "0.0.0.0", () => {
-    console.error(`${SERVER_NAME} escuchando en 0.0.0.0:${port}`);
+  // Cloud Run necesita 0.0.0.0. En local, HOST=127.0.0.1 evita exponer el servidor a la red.
+  const host = process.env.HOST?.trim() || "0.0.0.0";
+  const httpServer: Server = app.listen(port, host, () => {
+    console.error(`${SERVER_NAME} escuchando en ${host}:${port}`);
   });
   httpServer.requestTimeout = 0;
   httpServer.headersTimeout = 0;

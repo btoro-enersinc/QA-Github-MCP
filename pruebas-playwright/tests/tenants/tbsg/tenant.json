@@ -1,0 +1,16 @@
+{
+  "modules": {
+    "registro": { "enabled": true },
+    "registroNavigation": { "enabled": true },
+    "registroEmpresas": { "enabled": true },
+    "registroCttosEnergia": { "enabled": true },
+    "registroCttosCombustible": { "enabled": true },
+    "registroOtrosContratos": { "enabled": true },
+    "registroInsumosOferta": { "enabled": true },
+    "registroPlantaConsumos": { "enabled": false },
+    "registroOtrosDocumentos": { "enabled": false },
+    "registroRpm": { "enabled": false },
+    "registroSireci": { "enabled": false },
+    "registroHistorial": { "enabled": true }
+  }
+}

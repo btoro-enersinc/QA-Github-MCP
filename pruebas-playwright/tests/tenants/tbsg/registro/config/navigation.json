@@ -1,0 +1,38 @@
+{
+  "registroNavigationSubmenuLabels": [
+    "Empresas",
+    "Cttos energía",
+    "Cttos combustible",
+    "Otros contratos",
+    "Insumos oferta",
+    "Otros documentos",
+    "RPM",
+    "SIRECI",
+    "Gestion de archivos",
+    "Historial"
+  ],
+  "registroNavigationEnabledSubmenuLabels": [
+    "Empresas",
+    "Cttos energía",
+    "Cttos combustible",
+    "Otros contratos",
+    "Insumos oferta",
+    "Historial"
+  ],
+  "registroNavigationLockedSubmenuLabels": [
+    "Otros documentos",
+    "RPM",
+    "SIRECI",
+    "Gestion de archivos"
+  ],
+  "registroNavigationLegacySubmoduleLabels": ["Planta y consumos"],
+  "registroNavigationDashboardPreviewLabels": [
+    "Empresas",
+    "Cttos energía",
+    "Cttos combustible"
+  ],
+  "registroNavigationEmpresasHoverFromLabel": "Cttos energía",
+  "registroNavigationEmpresasHoverToLabel": "Insumos oferta",
+  "registroNavigationLowerHoverFromLabel": "Insumos oferta",
+  "registroNavigationLowerHoverToLabel": "Historial"
+}

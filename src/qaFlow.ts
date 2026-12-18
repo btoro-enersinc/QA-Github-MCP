@@ -378,9 +378,10 @@ export async function commitFiles(
  * Están en el código para que cualquier agente conectado (Gemini, Claude, Cursor) siga las mismas.
  * @param prs Pull Requests que entrega el ingeniero QA, si los hay.
  * @param writable Repositorio de pruebas donde se puede escribir.
+ * @param testsDir Carpeta de las pruebas dentro de ese repositorio.
  * @returns Instrucciones en texto.
  */
-export function qaWorkflowText(prs: string, writable: WritableRepo): string {
+export function qaWorkflowText(prs: string, writable: WritableRepo, testsDir = "tests"): string {
   const target = `${writable.owner}/${writable.repo}`;
   const prLine = prs.trim()
     ? `Pull Requests a sincronizar: ${prs.trim()}`
@@ -389,6 +390,7 @@ export function qaWorkflowText(prs: string, writable: WritableRepo): string {
 
 ${prLine}
 Repositorio de pruebas (el único donde se escribe): ${target}
+Carpeta de las pruebas en ese repositorio: ${testsDir}
 
 ## 0. Requisitos antes de empezar
 - El ingeniero QA ya validó a mano, en el ambiente QA, el comportamiento y la experiencia de usuario de esos PRs. Si no lo confirmó, detente y pregúntale.
@@ -400,7 +402,7 @@ Repositorio de pruebas (el único donde se escribe): ${target}
 - extract_ui_changes: textos y selectores de UI quitados y agregados.
 
 ## 2. Pruebas afectadas
-- find_impacted_tests sobre ${target} (carpeta tests) con los removedTerms del paso 1.
+- find_impacted_tests sobre ${target} (directory ${testsDir}) con los removedTerms del paso 1.
 - get_file_content para leer cada spec y Page Object afectado.
 
 ## 3. Doble corrida basal (antes de tocar código)

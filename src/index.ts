@@ -175,7 +175,12 @@ function readPort(env: NodeJS.ProcessEnv): number {
  * @param readable Repositorios que se pueden leer.
  * @returns Servidor con las tools del control de versiones.
  */
-function createMcpServer(octokit: Octokit, writable: WritableRepo, readable: WritableRepo[]): McpServer {
+function createMcpServer(
+  octokit: Octokit,
+  writable: WritableRepo,
+  readable: WritableRepo[],
+  testsDir: string,
+): McpServer {
   const server = new McpServer({
     name: SERVER_NAME,
     version: SERVER_VERSION,
@@ -434,7 +439,7 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo, readable: Wri
     {
       prs: z.string().default(""),
     },
-    async (args) => textResult(qaWorkflowText((args as WorkflowArgs).prs, writable)),
+    async (args) => textResult(qaWorkflowText((args as WorkflowArgs).prs, writable, testsDir)),
   );
 
   register(
@@ -457,13 +462,13 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo, readable: Wri
 
   register(
     "find_impacted_tests",
-    "Busca textos en los archivos de una rama y devuelve archivo:línea de cada coincidencia. Úsalo con los removedTerms de extract_ui_changes para saber qué specs y Page Objects del repositorio Playwright se rompen. Distingue mayúsculas. directory por defecto tests; extensions por defecto .ts y .json. Es de solo lectura.",
+    `Busca textos en los archivos de una rama y devuelve archivo:línea de cada coincidencia. Úsalo con los removedTerms de extract_ui_changes para saber qué specs y Page Objects del repositorio Playwright se rompen. Distingue mayúsculas. directory por defecto ${testsDir}; extensions por defecto .ts y .json. Es de solo lectura.`,
     {
       owner: z.string().min(1),
       repo: z.string().min(1),
       branch: z.string().min(1).default("main"),
       terms: z.array(z.string()).min(1).max(40),
-      directory: z.string().default("tests"),
+      directory: z.string().default(testsDir),
       extensions: z.array(z.string()).default([".ts", ".json"]),
     },
     async (args) => {
@@ -533,7 +538,9 @@ function createMcpServer(octokit: Octokit, writable: WritableRepo, readable: Wri
       argsSchema: { prs: z.string().optional() },
     },
     (args) => ({
-      messages: [{ role: "user", content: { type: "text", text: qaWorkflowText(args.prs ?? "", writable) } }],
+      messages: [
+        { role: "user", content: { type: "text", text: qaWorkflowText(args.prs ?? "", writable, testsDir) } },
+      ],
     }),
   );
 
@@ -557,6 +564,8 @@ function main(): void {
   }
 
   const octokit = createOctokit(config.token);
+  // Carpeta de las pruebas dentro del repositorio Playwright. En este repo de práctica viven en pruebas-playwright/tests.
+  const testsDir = process.env.PLAYWRIGHT_TESTS_DIR?.trim().replace(/\/+$/, "") || "tests";
   const sessions = new Map<string, SSEServerTransport>();
   const app = express();
   let shuttingDown = false;
@@ -588,7 +597,7 @@ function main(): void {
       transport.onclose = () => {
         sessions.delete(sessionId);
       };
-      const server = createMcpServer(octokit, config.writable, config.readable);
+      const server = createMcpServer(octokit, config.writable, config.readable, testsDir);
       await server.connect(transport);
     } catch (error) {
       console.error("No se pudo abrir la sesión SSE.", error);
